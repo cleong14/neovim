@@ -2602,7 +2602,7 @@ int do_ecmd(int fnum, char *ffname, char *sfname, exarg_T *eap, linenr_T newlnum
 
         // Close the link to the current buffer. This may set
         // curwin->w_buffer to NULL.
-        u_sync(false);
+        u_sync(curbuf, false);
         close_buffer(curwin, curbuf,
                      (flags & ECMD_HIDE)
                      || (curbuf->terminal && terminal_running(curbuf->terminal))
@@ -2731,7 +2731,7 @@ int do_ecmd(int fnum, char *ffname, char *sfname, exarg_T *eap, linenr_T newlnum
     if (!(curbuf->b_flags & BF_NEVERLOADED)
         && (p_ur < 0 || curbuf->b_ml.ml_line_count <= p_ur)) {
       // Sync first so that this is a separate undo-able action.
-      u_sync(false);
+      u_sync(curbuf, false);
       if (u_savecommon(curbuf, 0, curbuf->b_ml.ml_line_count + 1, 0, true)
           == FAIL) {
         xfree(new_name);
@@ -4467,7 +4467,7 @@ skip:
       kv_destroy(line_matches);         // clean up match data
     }
 
-    line_breakcheck();
+    fast_breakcheck();
 
     if (timed_out || profile_passed_limit(tm)) {
       got_quit = true;
@@ -4727,7 +4727,7 @@ void ex_global(exarg_T *eap)
         ml_setmarked(lnum);
         ndone++;
       }
-      line_breakcheck();
+      fast_breakcheck();
     }
 
     // pass 2: execute the command for each line that has been marked
@@ -4771,7 +4771,7 @@ void global_exe(char *cmd)
 
   while (!got_int && (lnum = ml_firstmarked()) != 0 && global_busy == 1) {
     global_exe_one(cmd, lnum);
-    os_breakcheck();
+    line_breakcheck();
   }
 
   global_busy = 0;

@@ -1142,22 +1142,24 @@ static void f_eventhandler(typval_T *argvars, typval_T *rettv, EvalFuncData fptr
   rettv->vval.v_number = vgetc_busy;
 }
 
+/// Cookie for get_list_line(): the List and the index of the next line.
 typedef struct {
-  const list_T *const l;
-  const listitem_T *li;
-} GetListLineCookie;
+  list_T *const ll_list;
+  int ll_idx;
+} listline_T;
 
 char *get_list_line(int c, void *cookie, int indent, bool do_concat)
 {
-  GetListLineCookie *const p = (GetListLineCookie *)cookie;
+  listline_T *const ll = (listline_T *)cookie;
 
-  const listitem_T *const item = p->li;
+  // A command may have changed the List, find the item by its index.
+  listitem_T *item = tv_list_find(ll->ll_list, ll->ll_idx);
   if (item == NULL) {
     return NULL;
   }
   char buf[NUMBUFLEN];
   const char *const s = tv_get_string_buf_chk(TV_LIST_ITEM_TV(item), buf);
-  p->li = TV_LIST_ITEM_NEXT(p->l, item);
+  ll->ll_idx++;
   return s == NULL ? NULL : xstrdup(s);
 }
 
@@ -1209,11 +1211,11 @@ void execute_common(typval_T *argvars, typval_T *rettv, int arg_off)
   } else if (argvars[arg_off].vval.v_list != NULL) {
     list_T *const list = argvars[arg_off].vval.v_list;
     tv_list_ref(list);
-    GetListLineCookie cookie = {
-      .l = list,
-      .li = tv_list_first(list),
+    listline_T ll = {
+      .ll_list = list,
+      .ll_idx = 0,
     };
-    do_cmdline(NULL, get_list_line, (void *)&cookie,
+    do_cmdline(NULL, get_list_line, (void *)&ll,
                DOCMD_NOWAIT|DOCMD_VERBOSE|DOCMD_REPEAT|DOCMD_KEYTYPED);
     tv_list_unref(list);
   }
@@ -2858,6 +2860,12 @@ static varnumber_T indexof_list(list_T *l, varnumber_T startidx, typval_T *expr)
 
   set_vim_var_type(VV_KEY, VAR_NUMBER);
 
+  // Disallow changing the List while "expr" is evaluated, it could free
+  // the current item.  VAR_FIXED, so that :unlockvar can't undo it.
+  const VarLockStatus prev_lock = tv_list_locked(l);
+  varnumber_T ret = -1;
+  tv_list_set_lock(l, VAR_FIXED);
+
   const int called_emsg_start = called_emsg;
   for (; item != NULL; item = TV_LIST_ITEM_NEXT(l, item), idx++) {
     set_vim_var_nr(VV_KEY, idx);
@@ -2867,15 +2875,17 @@ static varnumber_T indexof_list(list_T *l, varnumber_T startidx, typval_T *expr)
     tv_clear(get_vim_var_tv(VV_VAL));
 
     if (found) {
-      return idx;
+      ret = idx;
+      break;
     }
 
     if (called_emsg != called_emsg_start) {
-      return -1;
+      break;
     }
   }
 
-  return -1;
+  tv_list_set_lock(l, prev_lock);
+  return ret;
 }
 
 /// "indexof()" function

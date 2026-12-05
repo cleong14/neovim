@@ -587,19 +587,26 @@ ret:
 
 /// Calculate the number of cells occupied by string `str`.
 ///
+/// Unprintable bytes have the same width as ptr2cells()
+/// would return i.e. 2 or 4 cells. Unprintable unicode might
+/// be up to 6 cells. "uhex" flag of 'display' applies, as well
+/// as 'ambiwidth' and setcellwidths() overrides.
+///
+/// The width of unprintable chars is expected to be same as the width of
+/// the result of strtrans() although this has not been verified in every edge case.
+///
 /// @param str The source string, may not be NULL, must be a NUL-terminated
 ///            string.
 /// @return The number of cells occupied by string `str`
-size_t mb_string2cells(const char *str)
+int mb_string2cells(const char *str)
   FUNC_ATTR_PURE FUNC_ATTR_NONNULL_ALL
 {
-  size_t clen = 0;
+  int clen = 0;
 
   StrCharInfo ci = utf_ptr2StrCharInfo((char *)str);
   while (*ci.ptr != NUL) {
     ClusterInfo cli = utf_ClusterInfo(ci);
-    // TODO(bfredl): moar unification, allowing dy_escape_width should be fine
-    clen += ci.chr.value < 0x80 ? 1 : (size_t)cli.cells;
+    clen += cli.cells;
     ci = cli.next;
   }
 
@@ -612,17 +619,16 @@ size_t mb_string2cells(const char *str)
 ///            string.
 /// @param size exact length of string. It will NOT terminate on earlier NUL.
 /// @return The number of cells occupied by string `str`
-size_t mb_string2cells_len(const char *str, size_t size)
+int mb_string2cells_len(const char *str, size_t size)
   FUNC_ATTR_PURE FUNC_ATTR_NONNULL_ARG(1)
 {
-  size_t clen = 0;
-
+  int clen = 0;
   int len = (int)size;
 
   StrCharInfo ci = utf_ptr2StrCharInfo_len((char *)str, len);
   while (len > 0) {
     ClusterInfo cli = utf_ClusterInfo_len(ci, &len);
-    clen += (size_t)cli.cells;
+    clen += cli.cells;
     ci = cli.next;
   }
 
@@ -1674,12 +1680,17 @@ static bool always_break(int bc)
 
 /// @return true if bc2 always starts a cluster after bc1
 /// false negatives are allowed (perf cost, not correctness)
-static bool always_break_two(int bc1, int bc2)
+static bool always_break_two(int bc1, int bc2, int icb1, int icb2)
   FUNC_ATTR_CONST
 {
+  // GB9c may join a consonant after a linker and intervening Extend characters.
+  const bool indic_context = icb2 == UTF8PROC_INDIC_CONJUNCT_BREAK_CONSONANT
+                             && (icb1 == UTF8PROC_INDIC_CONJUNCT_BREAK_LINKER
+                                 || icb1 == UTF8PROC_INDIC_CONJUNCT_BREAK_EXTEND);
   // don't check for UTF8PROC_BOUNDCLASS_CONTROL for bc2 as it either has been checked by
   // "always_break" on first iteration or when it was bc1 in the previous iteration
-  return ((bc1 != UTF8PROC_BOUNDCLASS_PREPEND && bc2 == UTF8PROC_BOUNDCLASS_OTHER)
+  return ((bc1 != UTF8PROC_BOUNDCLASS_PREPEND && bc2 == UTF8PROC_BOUNDCLASS_OTHER
+           && !indic_context)
           || (bc1 >= UTF8PROC_BOUNDCLASS_CR && bc1 <= UTF8PROC_BOUNDCLASS_CONTROL)
           || (bc2 == UTF8PROC_BOUNDCLASS_EXTENDED_PICTOGRAPHIC
               && (bc1 == UTF8PROC_BOUNDCLASS_OTHER
@@ -1715,8 +1726,8 @@ int utf_head_off(const char *base_in, const char *p_in)
   }
   const uint8_t * const safe_end = start + last_len;
 
-  int cur_bc = utf8proc_get_property(cur_code)->boundclass;
-  if (always_break(cur_bc) || start == base) {
+  const utf8proc_property_t *cur_prop = utf8proc_get_property(cur_code);
+  if (always_break(cur_prop->boundclass) || start == base) {
     return (int)(p - start);
   }
 
@@ -1745,15 +1756,17 @@ int utf_head_off(const char *base_in, const char *p_in)
       break;
     }
 
-    int prev_bc = utf8proc_get_property(prev_code)->boundclass;
-    if (always_break_two(prev_bc, cur_bc) && !arabic_combine(prev_code, cur_code)) {
+    const utf8proc_property_t *prev_prop = utf8proc_get_property(prev_code);
+    if (always_break_two(prev_prop->boundclass, cur_prop->boundclass,
+                         prev_prop->indic_conjunct_break, cur_prop->indic_conjunct_break)
+        && !arabic_combine(prev_code, cur_code)) {
       start = cur_pos;  // prev_code cannot be a part of this cluster
       break;
     } else if (start == base) {
       break;
     }
     cur_pos = start;
-    cur_bc = prev_bc;
+    cur_prop = prev_prop;
     cur_code = prev_code;
   }
 

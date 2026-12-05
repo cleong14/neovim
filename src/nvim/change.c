@@ -928,10 +928,11 @@ int del_bytes(colnr_T count, bool fixpos_arg, bool use_delcombine)
   // delete the last combining character.
   if (p_deco && use_delcombine && utfc_ptr2len(oldp + col) >= count) {
     char *p0 = oldp + col;
+    int n = col + utf_ptr2len(p0);
     GraphemeState state = GRAPHEME_STATE_INIT;
-    if (utf_composinglike(p0, p0 + utf_ptr2len(p0), &state)) {
+    if (utf_composinglike(p0, oldp + n, &state)) {
       // Find the last composing char, there can be several.
-      int n = col;
+      // Continue from the second character: the first pair already advanced state.
       do {
         col = n;
         count = utf_ptr2len(oldp + n);
@@ -1445,7 +1446,7 @@ bool open_line(int dir, int flags, int second_line_indent, bool *did_do_comment)
           // Compute the length of the replaced characters in
           // screen characters, not bytes.
           {
-            int repl_size = vim_strnsize(lead_repl, lead_repl_len);
+            int repl_size = mb_string2cells_len(lead_repl, (size_t)lead_repl_len);
             int old_size = 0;
             char *endp = p;
 
@@ -1489,16 +1490,21 @@ bool open_line(int dir, int flags, int second_line_indent, bool *did_do_comment)
           // screen characters, not bytes. Move the part that is
           // not to be overwritten.
           {
-            int repl_size = vim_strnsize(lead_repl, lead_repl_len);
-            int i;
-            int l;
+            int repl_size = mb_string2cells_len(lead_repl, (size_t)lead_repl_len);
 
-            for (i = 0; i < lead_len && p[i] != NUL; i += l) {
-              l = utfc_ptr2len(p + i);
-              if (vim_strnsize(p, i + l) > repl_size) {
+            int len_left = lead_len;
+            StrCharInfo ci = utf_ptr2StrCharInfo_len(p, len_left);
+            int rep_width = 0;
+            while (len_left > 0 && *ci.ptr != NUL) {
+              ClusterInfo cli = utf_ClusterInfo_len(ci, &len_left);
+              rep_width += cli.cells;
+              if (rep_width > repl_size) {
                 break;
               }
+              ci = cli.next;
             }
+            int i = (int)(ci.ptr - p);
+
             if (i != lead_repl_len) {
               memmove(p + lead_repl_len, p + i,
                       (size_t)(lead_len - i - (p - leader)));
@@ -1905,7 +1911,7 @@ void del_lines(linenr_T nlines, bool undo)
   int n;
   linenr_T first = curwin->w_cursor.lnum;
 
-  if (nlines <= 0) {
+  if (nlines <= 0 || buf_is_empty(curbuf)) {
     return;
   }
 
@@ -2083,7 +2089,9 @@ int get_leader_len(char *line, char **flags, bool backward, bool include_space)
 ///
 /// When "flags" is not null, it is set to point to the flags describing the
 /// recognized comment leader.
-int get_last_leader_offset(char *line, char **flags)
+/// When "skip_first" is true, ignore a leader with the 'f' flag, unless it is
+/// part of a three-piece comment.
+int get_last_leader_offset(char *line, char **flags, bool skip_first)
 {
   int result = -1;
   int j;
@@ -2110,6 +2118,11 @@ int get_last_leader_offset(char *line, char **flags)
       }
       *string++ = NUL;          // Isolate flags from string.
       com_leader = string;
+
+      if (skip_first && vim_strchr(part_buf, COM_FIRST) != NULL
+          && strpbrk(part_buf, "sme") == NULL) {
+        continue;
+      }
 
       // Line contents and string must match.
       // When string starts with white space, must have some white space

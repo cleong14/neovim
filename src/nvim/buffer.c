@@ -1754,7 +1754,7 @@ void set_curbuf(buf_T *buf, int action, bool update_jumplist)
       // another window, might be a timer doing something in another
       // window.
       if (prevbuf == curbuf && ((State & MODE_INSERT) == 0 || curbuf->b_nwindows <= 1)) {
-        u_sync(false);
+        u_sync(curbuf, false);
       }
       close_buffer(curwin,
                    prevbuf,
@@ -2980,7 +2980,7 @@ void buflist_list(exarg_T *eap)
        buf != NULL && !got_int;
        buf = buflist_data != NULL
              ? (++p < buflist_data + buflist.ga_len ? *p : NULL) : buf->b_next) {
-    const bool is_terminal = buf->terminal;
+    const bool is_terminal = buf->terminal != NULL;
     const bool job_running = buf->terminal && terminal_running(buf->terminal);
 
     // skip unspecified buffers
@@ -3040,7 +3040,7 @@ void buflist_list(exarg_T *eap)
     len = MIN(len, IOSIZE - 20);
 
     // put "line 999" in column 40 or after the file name
-    int i = 40 - vim_strsize(IObuff);
+    int i = 40 - mb_string2cells(IObuff);
     do {
       IObuff[len++] = ' ';
     } while (--i > 0 && len < IOSIZE - 18);

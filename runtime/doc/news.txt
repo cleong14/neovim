@@ -148,12 +148,18 @@ EDITOR
 • |visual-repeat| is "semantic" instead of "fixed-size". See
   |visual-fixed-size| if you prefer Vim's "fixed-size" Visual-repeat.
 • |:diffget|, |:diffput| (|do|, |dp|) can be |.| repeated.
-• |Q| adds a |multicursor| instead of replaying the last recorded register.
-  To get the old behavior: >lua
+• |Q| and |v_Q| add |multicursor|(s) instead of replaying the last recorded
+  register. To get the old behavior: >lua
     vim.keymap.set('n', 'Q', function()
       local reg = vim.fn.reg_recorded()
       return reg == '' and '' or ('@' .. reg)
     end, { expr = true })
+    vim.keymap.set('x', 'Q', function()
+      if vim.fn.mode() == 'V' then
+        return ':normal! @' .. vim.fn.reg_recorded() .. '<CR>'
+      end
+      return 'Q'
+    end, { silent = true, expr = true })
 <
 
 EVENTS
@@ -172,6 +178,9 @@ LSP
 
 LUA
 
+• |vim.fs.find()| `type` matches symlinks as type="link", unless
+  `follow=true` is set. Upward searches with string/table names previously
+  always followed symlinks.
 • "standalone" Lua interpreter mode `nvim -ll` was removed. Use |-l| script
   mode instead.
 • |vim.opt| no longer supports chaining multiple infix operators (e.g.
@@ -251,6 +260,8 @@ API
 • |nvim_set_option_value()| accepts a new `operation` field to modify the
   existing option value.
 • |nvim_set_option_value()| returns the new option value.
+• |nvim_buf_set_lines()| |nvim_buf_set_text()| |nvim_put()| accept a String
+  instead of array-of-lines.
 • |nvim_create_autocmd()| is now |api-fast|, so it can be called from a fast
   event context (e.g. |vim.uv| callbacks).
 • |nvim_create_autocmd()| callback |event-args| provide `win`.
@@ -327,8 +338,8 @@ EDITOR
 • |ZR| restarts Nvim (|:restart|).
 • |:connect| supports `ssh://` URIs. |remote-ssh|
 • |:connect| without arguments shows a menu of known servers and ssh hosts.
-• |:connect| stops the current server if no other UI is attached, or fails if
-  :qall would fail (unsaved changes). ":connect!" (with bang "!") was removed.
+• |:connect| stops the current server if no other UI is attached, unless the
+  current channel is |detachable|. ":connect!" (bang "!") was removed.
 • |:detach| with range "%" detaches all UIs except the current one.
 • |:detach!| (with bang "!") marks the current UI as detachable: Nvim will
   continue running if the UI disconnects unexpectedly (e.g. if you
@@ -362,6 +373,7 @@ EDITOR
     lost if events are pending.
   • CTRL-C that interrupts a command only interrupts the command; it doesn't
     "fallthrough" to the mapping subsystem and (redundantly) also act as a key.
+  • |vim.regex()| matching can be interrupted by CTRL-C.
 
 EVENTS
 
@@ -439,10 +451,10 @@ LUA
   and `end_col`. |:Inspect| accepts line ranges, including Visual selections.
 • |vim.ui.img| can display images. Use `:checkhealth vim.health` to confirm
   your terminal supports it.
-• |vim.net.request()| can specify custom headers by passing `opts.headers`.
-• |vim.net.request()| can now accept  `method` param overload for multiple HTTP methods.
-• |vim.net.request()| works with |vim.async.await()|: closing the task cancels
-  the request.
+• |vim.net.request()|:
+  • Works with |vim.async.await()|: closing the task cancels the request.
+  • Accepts `method` and `opts.headers` params. `url` can be |vim.Uri|.
+  • Response includes `status` and `headers`. `on_response` is scheduled.
 • |vim.rpcrequest()| can specify `opts.timeout`.
 • |SystemObj:wait()| accepts a `cond` predicate which allows you to wait for
   a condition instead of process termination.
@@ -545,6 +557,13 @@ PERFORMANCE
 • The display of multibyte text with grapheme clusters has been optimized,
   by calculating byte length and cell width of clusters in a single loop.
 • |:sort| is up to 10x faster on large buffers.
+• |:global| is up to 20x faster on large buffers.
+• Scripts using |vim.split()| before calling |nvim_buf_set_lines()| or
+  |nvim_buf_set_text()|, can gain a 2x speedup by passing the string directly.
+• |CTRL-C| responds much faster in various long-running loops (e.g. Vimscript
+  |:for| loop calling slow functions).
+• Reading a file with very long lines no longer copies each line once per
+  1 MB read, so a 100 MB single-line file opens in 90 ms instead of 530 ms.
 
 PLUGINS
 
@@ -578,6 +597,8 @@ TREESITTER
 • |vim.treesitter.select()| starts or adjusts a visual selection at cursor,
   based on tree nodes.
 • The `diff` treesitter parser is bundled.
+• |LanguageTree:register_cbs()| returns a function that unregisters the
+  callbacks.
 
 TUI
 
@@ -600,6 +621,8 @@ UI
 • The |ui2| dialog window scrolls with the mouse wheel, by 'mousescroll'
   lines.
 • The |ui2| `[+x]` "spill" indicator is highlighted with |hl-MoreMsg|.
+• When the |ui2| cmdline is taller than 'cmdheight' (e.g. 'cmdheight'=0), it
+  overlays the windows instead of resizing them.
 
 VIMSCRIPT
 

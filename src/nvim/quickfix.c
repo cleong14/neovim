@@ -2966,6 +2966,13 @@ static int qf_jump_edit_buffer(qf_info_T *qi, qfline_T *qf_ptr, int forceit, int
       no_write_message();
       return FAIL;
     }
+
+    // Set the previous context mark when going to another buffer, like
+    // buflist_getfile() does for a normal file.
+    if (qf_ptr->qf_fnum != curbuf->b_fnum) {
+      setpcmark();
+    }
+
     retval = do_ecmd(qf_ptr->qf_fnum, NULL, NULL, NULL, 1,
                      ECMD_HIDE + ECMD_SET_HELP,
                      prev_winid == curwin->handle ? curwin : NULL);
@@ -5616,7 +5623,7 @@ static bool vgr_match_buflines(qf_list_T *qfl, char *fname, buf_T *buf, char *sp
         }
       }
     }
-    line_breakcheck();
+    fast_breakcheck();
     if (got_int) {
       break;
     }
@@ -7164,7 +7171,7 @@ int set_errorlist(win_T *wp, list_T *list, int action, char *title, dict_T *what
   return retval;
 }
 
-static bool mark_quickfix_user_data(qf_info_T *qi, int copyID)
+static bool mark_quickfix_user_data(qf_info_T *qi, int64_t copyID)
 {
   bool abort = false;
   for (int i = 0; i < qi->qf_maxcount && !abort; i++) {
@@ -7187,7 +7194,7 @@ static bool mark_quickfix_user_data(qf_info_T *qi, int copyID)
 
 /// Mark the quickfix context and callback function as in use for all the lists
 /// in a quickfix stack.
-static bool mark_quickfix_ctx(qf_info_T *qi, int copyID)
+static bool mark_quickfix_ctx(qf_info_T *qi, int64_t copyID)
 {
   bool abort = false;
 
@@ -7207,7 +7214,7 @@ static bool mark_quickfix_ctx(qf_info_T *qi, int copyID)
 
 /// Mark the context of the quickfix list and the location lists (if present) as
 /// "in use". So that garbage collection doesn't free the context.
-bool set_ref_in_quickfix(int copyID)
+bool set_ref_in_quickfix(int64_t copyID)
 {
   assert(ql_info != NULL);
   if (mark_quickfix_ctx(ql_info, copyID)
@@ -7533,7 +7540,7 @@ static void hgr_search_file(qf_list_T *qfl, char *fname, regmatch_T *p_regmatch)
       xfree(line);
     }
     lnum++;
-    line_breakcheck();
+    fast_breakcheck();
   }
   fclose(fd);
 }

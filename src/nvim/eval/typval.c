@@ -597,7 +597,7 @@ void tv_list_append_number(list_T *const l, const varnumber_T n)
 /// @return Copied list. May be NULL in case original list is NULL or some
 ///         failure happens. The refcount of the new list is set to 1.
 list_T *tv_list_copy(const vimconv_T *const conv, list_T *const orig, const bool deep,
-                     const int copyID)
+                     const int64_t copyID)
   FUNC_ATTR_WARN_UNUSED_RESULT
 {
   if (orig == NULL) {
@@ -658,6 +658,14 @@ listitem_T *tv_list_check_range_index_one(list_T *const l, int *const n1, const 
 int tv_list_check_range_index_two(list_T *const l, int *const n1, const listitem_T *const li1,
                                   int *const n2, const bool quiet)
 {
+  if (*n1 < 0) {
+    if (l->lv_idx_item == li1) {
+      *n1 = l->lv_idx;
+    } else {
+      *n1 = tv_list_idx_of_item(l, li1);
+    }
+  }
+
   if (*n2 < 0) {
     listitem_T *ni = tv_list_find(l, *n2);
     if (ni == NULL) {
@@ -666,13 +674,11 @@ int tv_list_check_range_index_two(list_T *const l, int *const n1, const listitem
       }
       return FAIL;
     }
-    *n2 = tv_list_idx_of_item(l, ni);
+    // tv_list_find() caches the normalized index.
+    *n2 = l->lv_idx;
   }
 
   // Check that n2 isn't before n1.
-  if (*n1 < 0) {
-    *n1 = tv_list_idx_of_item(l, li1);
-  }
   if (*n2 < *n1) {
     if (!quiet) {
       semsg(_(e_list_index_out_of_range_nr), (int64_t)(*n2));
@@ -788,7 +794,7 @@ void tv_list_flatten(list_T *list, listitem_T *first, int64_t maxitems, int64_t 
       if (maxdepth > 0) {
         tv_list_flatten(list,
                         item->li_prev == NULL ? list->lv_first : item->li_prev->li_next,
-                        itemlist->lv_len, maxdepth - 1);
+                        tv_list_len(itemlist), maxdepth - 1);
       }
       tv_clear(&item->li_tv);
       xfree(item);
@@ -1043,7 +1049,7 @@ static int list_join_inner(garray_T *const gap, list_T *const l, const char *con
     if (p->s.data != NULL) {
       ga_concat_len(gap, p->s.data, p->s.size);
     }
-    line_breakcheck();
+    fast_breakcheck();
   }
 
   return OK;
@@ -2925,7 +2931,7 @@ bool tv_dict_equal(dict_T *const d1, dict_T *const d2, const bool ic)
 ///         or some failure happens. The refcount of the new dictionary is set
 ///         to 1.
 dict_T *tv_dict_copy(const vimconv_T *const conv, dict_T *const orig, const bool deep,
-                     const int copyID)
+                     const int64_t copyID)
 {
   if (orig == NULL) {
     return NULL;
@@ -3572,7 +3578,7 @@ static inline int _nothing_conv_func_start(typval_T *const tv, char *const fun)
 #define TYPVAL_ENCODE_CONV_FUNC_BEFORE_ARGS(tv, len)
 #define TYPVAL_ENCODE_CONV_FUNC_BEFORE_SELF(tv, len)
 
-static inline void _nothing_conv_func_end(typval_T *const tv, const int copyID)
+static inline void _nothing_conv_func_end(typval_T *const tv, const int64_t copyID)
   FUNC_ATTR_ALWAYS_INLINE FUNC_ATTR_NONNULL_ALL
 {
   if (tv->v_type == VAR_PARTIAL) {
