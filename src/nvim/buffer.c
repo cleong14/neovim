@@ -1297,7 +1297,7 @@ static int empty_curbuf(bool close_others, int forceit, int action)
 
   if (!close_others) {
     need_fileinfo = false;
-  } else if (retval == OK && !shortmess(kShmFileinfo)) {
+  } else if (retval == OK && !msg_silent && !shortmess(kShmFileinfo)) {
     // do_ecmd() does not display file info for a new empty buffer.
     need_fileinfo = true;
   }
@@ -1810,14 +1810,9 @@ static void enter_buffer(buf_T *buf)
   curbuf = buf;
   curbuf->b_nwindows++;
 
-  // Copy buffer and window local option values.  Not for a help buffer.
+  // Copy buffer and window local option values.
   buf_copy_options(buf, BCO_ENTER | BCO_NOHELP);
-  if (!buf->b_help) {
-    get_winopts(buf);
-  } else {
-    // Remove all folds in the window.
-    clearFolding(curwin);
-  }
+  get_winopts(buf);
   foldUpdateAll(curwin);        // update folds (later).
 
   if (curwin->w_p_diff) {
@@ -1895,16 +1890,43 @@ static void enter_buffer(buf_T *buf)
 
 /// Change to the directory of the current buffer.
 /// Don't do this while still starting up.
-void do_autochdir(void)
+///
+/// @return  True if 'autochdir' applies: CWD is now the directory of the current buffer.
+bool do_autochdir(void)
 {
-  if (p_acd) {
-    if (starting == 0
-        && curbuf->b_ffname != NULL
-        && vim_chdirfile(curbuf->b_ffname, kCdCauseAuto) == OK) {
-      last_chdir_reason = "autochdir";
-      shorten_fnames(true);
+  if (!is_autochdir()) {
+    return false;
+  }
+  char dir[MAXPATHL];
+  xstrlcpy(dir, curbuf->b_ffname, MAXPATHL);
+  *path_tail_with_sep(dir) = NUL;
+  char cwd[MAXPATHL];
+  bool changed = os_dirname(cwd, MAXPATHL) != OK || !path_equal(dir, cwd, kPathCmpLiteral);
+  if (changed) {
+    do_autocmd_dirchanged(dir, kCdScopeWindow, kCdCauseAuto, true);
+    if (os_chdir(dir) != 0) {
+      return false;
     }
   }
+  last_chdir_reason = "autochdir";
+  bool known = os_dirname(cwd, MAXPATHL) == OK;
+  if (known && !curbuf->b_localdir && !curwin->w_localdir && !curtab->tp_localdir) {
+    xfree(globaldir);  // No scope-local dir (e.g. unnamed buffer).
+    globaldir = xstrdup(cwd);
+  }
+  if (!known || !fnames_relative_to(cwd)) {
+    shorten_fnames(true);  // Buffer names are relative to CWD, must reformat.
+  }
+  if (changed) {  // After the above, else handlers mistake this for a raw chdir (see refresh_cwd()).
+    do_autocmd_dirchanged(dir, kCdScopeWindow, kCdCauseAuto, false);
+  }
+  return true;
+}
+
+/// true if 'autochdir' decides CWD.
+bool is_autochdir(void)
+{
+  return p_acd && starting == 0 && curbuf->b_ffname != NULL;
 }
 
 void no_write_message_buf(buf_T *buf)

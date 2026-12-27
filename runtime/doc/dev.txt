@@ -449,7 +449,7 @@ API PATTERNS                                                *dev-api-patterns*
 NAMING                                                            *dev-naming*
 
 Naming is exceedingly important: the name of a thing is the primary interface
-for uses it, discusses it, searches for it, shares it... Consistent
+for using it, discussing it, searching for it, sharing it... Consistent
 naming in the stdlib, API, and UI helps both users and developers discover and
 intuitively understand related concepts ("families"), and reduces cognitive
 burden. Discoverability encourages code re-use and likewise avoids redundant,
@@ -729,6 +729,7 @@ versions of Nvim may add new items to existing events. The API is strongly
 backwards-compatible, but clients must not break if new (optional) fields are
 added to existing events.
 
+
 STANDARD FEATURES
 
 External UIs are expected to implement these common features:
@@ -752,6 +753,14 @@ External UIs are expected to implement these common features:
   The "url" attr should be presented as a clickable hyperlink.
 - Handle the "restart" UI event so that |:restart| works.
 - Detect capslock and show an indicator if capslock is active.
+
+
+SECURITY                                                    *dev-ui-security*
+
+For security, UIs should treat the server as untrusted, because it may be on
+another machine (e.g. |--remote-ui| or |:connect|):
+- Reject server-to-client API calls.
+- Never let UI events choose local files or programs.
 
 
 MULTIGRID UI                                                *dev-ui-multigrid*

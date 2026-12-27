@@ -102,7 +102,7 @@ end
 --- - Else: highlight cells (the tracking extmarks only carry positions).
 ---
 --- NOTE: The fake Visual selections ("nvim.multicursor.visual") are self-painting extmarks.
---- TODO(justimk): could also do that for "nvim.multicursor" after #41576.
+--- TODO(justinmk): could also do that for "nvim.multicursor" after #41576.
 --- @param bufnr integer
 --- @param topline integer
 --- @param botline integer
@@ -165,8 +165,7 @@ function M.enable(enable)
   end
 end
 
---- ]C/[C: Jumps to the [count]'th next/previous cursor.
---- Without a session, jumps to the previous session's cursors ("gQ").
+--- ]C/[C: Jumps to the [count]'th next/previous cursor (of the current/last session).
 --- @param forward boolean
 --- @param count integer?
 --- @return boolean moved

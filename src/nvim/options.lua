@@ -1256,13 +1256,15 @@ local options = {
         that is lower than the amount of entries in the quickfix list stack,
         entries will be removed starting from the oldest one.  If the current
         quickfix list was removed, then the quickfix list at top of the stack
-        (the most recently created) will be used in its place.  For additional
+        (the most recently created) will be used in its place.  The option
+        cannot be changed while a quickfix command is busy, e.g. from an
+        autocommand triggered by it, this gives error E1544.  For additional
         info, see |quickfix-stack|.
       ]=],
       full_name = 'chistory',
       scope = { 'global' },
       short_desc = N_('number of quickfix lists stored in history'),
-      tags = { 'E1542', 'E1543' },
+      tags = { 'E1542', 'E1543', 'E1544' },
       type = 'number',
       varname = 'p_chi',
     },
@@ -3480,7 +3482,7 @@ local options = {
         |String| and is the |:find| command argument.  The second argument is
         a |Boolean| and is set to |v:true| when the function is called to get
         a List of command-line completion matches for the |:find| command.
-        The function should return a List, which is handled similarly to the
+        The function should return a |List|, which is handled similarly to the
         return value of a |:command-completion-customlist| function.
 
         The function can process all the directories specified in 'path'.
@@ -6122,7 +6124,7 @@ local options = {
       defaults = false,
       desc = [=[
         When on allow some options that are an expression to be set in the
-        modeline.  Check the option for whether it is affected by
+        modeline.  Each option documents whether it is affected by
         'modelineexpr'.  Also see |modeline|.
       ]=],
       full_name = 'modelineexpr',
@@ -7541,13 +7543,20 @@ local options = {
         doc = '10000',
       },
       desc = [=[
-        Maximum number of lines kept beyond the visible screen. Lines at the
-        top are deleted if new lines exceed this limit.
+        Maximum (approximate) lines kept beyond the viewport.
+
+        The "line" size is based on the 'columns' value (minimum 80), not
+        terminal rows, because terminal contents fluctuate based on window
+        size. E.g. if you (temporarily) resize the window to width 1, each
+        terminal row is 1 char, and if those were treated as lines it would
+        truncate a lot of data.
+
+        To clear the scrollback, send CSI 3 J to the terminal: run `clear` or
+        `printf '\e[3J'` in the shell, or for an |nvim_open_term()| buffer call
+        `nvim_chan_send(chan, "\27[3J")`.
+
         Minimum is 1, maximum is 1000000.
         Only in |terminal| and |prompt-buffer| buffers.
-
-        Note: Lines that are not visible and kept in terminal scrollback are not
-        reflown when the terminal buffer is resized horizontally.
       ]=],
       full_name = 'scrollback',
       redraw = { 'current_buffer' },
@@ -9805,7 +9814,7 @@ local options = {
       desc = [=[
         This option specifies a function to be used to perform tag searches
         (including |taglist()|).
-        The function gets the tag pattern and should return a List of matching
+        The function gets the tag pattern and should return a |List| of matching
         tags.  See |tag-function| for an explanation of how to write the
         function and an example.  The value can be the name of a function, a
         |lambda| or a |Funcref|.  See |option-value-function| for more
@@ -9923,6 +9932,7 @@ local options = {
     },
     {
       abbreviation = 'tgc',
+      cb = 'did_set_termguicolors',
       defaults = false,
       desc = [=[
         Enables 24-bit RGB color in the |TUI|.  Uses "gui" |:highlight|

@@ -108,8 +108,6 @@ static const char e_expression_too_recursive_str[]
   = N_("E1169: Expression too recursive: %s");
 static const char e_dot_can_only_be_used_on_dictionary_str[]
   = N_("E1203: Dot can only be used on a dictionary: %s");
-static const char e_empty_function_name[]
-  = N_("E1192: Empty function name");
 static const char e_cannot_use_partial_here[]
   = N_("E1265: Cannot use a partial here");
 
@@ -225,8 +223,11 @@ varnumber_T num_divide(varnumber_T n1, varnumber_T n2)
 varnumber_T num_modulus(varnumber_T n1, varnumber_T n2)
   FUNC_ATTR_CONST FUNC_ATTR_WARN_UNUSED_RESULT
 {
-  // Give an error when n2 is 0?
-  return (n2 == 0) ? 0 : (n1 % n2);
+  // VARNUMBER_MIN % -1 would cause an FPE, the result is always zero
+  if (n2 == 0 || n2 == -1) {
+    return 0;
+  }
+  return n1 % n2;
 }
 
 /// Initialize the global and v: variables.
@@ -2692,10 +2693,10 @@ static int eval7(char **arg, typval_T *rettv, evalarg_T *const evalarg, bool wan
   }
   const char *end_leader = *arg;
 
-  // Limit recursion to 1000 levels.  At least at 10000 we run out of stack
-  // and crash.  With MSVC the stack is smaller.
+  // Limit recursion to 1000 levels.  At least at 10000 we run out of stack and crash.
+  // On MS-Windows the stack is smaller (1 Mbyte with MSVC, 2 Mbyte with MinGW).
   if (recurse ==
-#ifdef _MSC_VER
+#ifdef MSWIN
       300
 #else
       1000
@@ -4597,7 +4598,10 @@ static int eval_dict(char **arg, typval_T *rettv, evalarg_T *const evalarg, bool
       item->di_tv = tv;
       item->di_tv.v_lock = VAR_UNLOCKED;
       if (tv_dict_add(d, item) == FAIL) {
+        // also frees the value
         tv_dict_item_free(item);
+        tv_clear(&tvkey);
+        goto failret;
       }
     }
     tv_clear(&tvkey);
@@ -4978,6 +4982,10 @@ bool callback_call(Callback *const callback, const int argcount_in, typval_T *co
                    typval_T *const rettv)
   FUNC_ATTR_NONNULL_ALL
 {
+  // Initialize rettv so that it is safe for caller to invoke tv_clear(rettv)
+  // even when callback_call() returns false.
+  rettv->v_type = VAR_UNKNOWN;
+
   if (callback_depth > p_mfd) {
     emsg(_(e_command_too_recursive));
     return false;
@@ -6121,8 +6129,10 @@ void set_selfdict(typval_T *const rettv, dict_T *const selfdict)
 {
   // Don't do this when "dict.Func" is already a partial that was bound
   // explicitly (pt_auto is false).
-  if (rettv->v_type == VAR_PARTIAL && !rettv->vval.v_partial->pt_auto
-      && rettv->vval.v_partial->pt_dict != NULL) {
+  if (rettv->v_type == VAR_PARTIAL
+      && (rettv->vval.v_partial == NULL
+          || (!rettv->vval.v_partial->pt_auto
+              && rettv->vval.v_partial->pt_dict != NULL))) {
     return;
   }
   make_partial(selfdict, rettv);

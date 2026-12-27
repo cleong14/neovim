@@ -45,6 +45,28 @@ describe(':terminal cursor', function()
     ]])
   end)
 
+  it("uses the t: block of 'guicursor' as the terminal default cursor", function()
+    command('set guicursor=t:hor20-blinkon500-blinkoff500')
+
+    tt.feed_data('\027[6 q')
+    screen:expect({
+      condition = function()
+        eq('vertical', screen._mode_info[terminal_mode_idx].cursor_shape)
+        eq(0, screen._mode_info[terminal_mode_idx].blinkon)
+        eq(0, screen._mode_info[terminal_mode_idx].blinkoff)
+      end,
+    })
+
+    tt.feed_data('\027[0 q')
+    screen:expect({
+      condition = function()
+        eq('horizontal', screen._mode_info[terminal_mode_idx].cursor_shape)
+        eq(500, screen._mode_info[terminal_mode_idx].blinkon)
+        eq(500, screen._mode_info[terminal_mode_idx].blinkoff)
+      end,
+    })
+  end)
+
   it('is highlighted when not focused', function()
     feed('<c-\\><c-n>')
     screen:expect([[
@@ -509,10 +531,10 @@ describe(':terminal cursor', function()
     check_pos({ 4, 1, 4 }, { 5, 5 }, term, '\27[4;5H')
     -- Move to 2,10 (head of wide char)
     check_pos({ 2, 10, 0 }, { 10, 11 }, term, '\27[2;10H')
-    -- Move to 2,11 (non-head of wide char)
-    check_pos({ 2, 10, 0 }, { 10, 11 }, term, '\27[2;11H')
     -- Move to 2,12 (after wide char)
     check_pos({ 2, 13, 0 }, { 12, 12 }, term, '\27[2;12H')
+    -- Move to 2,11 (non-head of wide char)
+    check_pos({ 2, 10, 0 }, { 10, 11 }, term, '\27[2;11H')
     -- Move to 2,13 (beyond eol; sets coladd)
     check_pos({ 2, 13, 1 }, { 13, 13 }, term, '\27[2;13H')
     -- Cursor movement in unfocused terminal shouldn't affect us

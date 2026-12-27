@@ -136,6 +136,8 @@ static const char e_cannot_have_negative_or_zero_number_of_quickfix[]
   = N_("E1542: Cannot have a negative or zero number of quickfix/location lists");
 static const char e_cannot_have_more_than_hundred_quickfix[]
   = N_("E1543: Cannot have more than a hundred quickfix/location lists");
+static const char e_failed_resizing_quickfix_stack[]
+  = N_("E1544: Failed resizing the quickfix/location list stack");
 
 static char *p_term = NULL;
 static char *p_ttytype = NULL;
@@ -2690,9 +2692,12 @@ static const char *did_set_scrollback(optset_T *args)
   OptInt old_value = args->os_oldval.data.integer;
   OptInt value = args->os_newval.data.integer;
 
-  if (buf->terminal && value < old_value) {
-    // Force the scrollback to take immediate effect only when decreasing it.
-    on_scrollback_option_changed(buf->terminal);
+  if (buf->terminal && !(args->os_flags & OPT_GLOBAL)) {
+    size_t old_limit = old_value < 1 ? SB_MAX : (size_t)old_value;
+    size_t limit = value < 1 ? SB_MAX : (size_t)value;
+    buf->b_p_scbk = (OptInt)limit;
+    // Force a terminal refresh when the value decreases.
+    on_scrollback_option_changed(buf->terminal, limit, limit < old_limit);
   }
   return NULL;
 }
@@ -2772,6 +2777,14 @@ static const char *did_set_swapfile(optset_T *args)
     // no need to reset buf->b_may_swap, ml_open_file() will check buf->b_p_swf
     mf_close_file(buf, true);              // remove the swap file
   }
+  return NULL;
+}
+
+/// Process the updated 'termguicolors' option value.
+static const char *did_set_termguicolors(optset_T *args FUNC_ATTR_UNUSED)
+{
+  // Terminal default colors use the Normal highlight's GUI colors only with 'termguicolors'.
+  terminal_update_colors_all();
   return NULL;
 }
 
@@ -2973,10 +2986,12 @@ static const char *did_set_xhistory(optset_T *args)
   bool is_p_chi = (OptInt *)args->os_varp == &p_chi;
   OptInt *arg = is_p_chi ? &p_chi : (OptInt *)args->os_varp;
 
-  if (is_p_chi) {
-    qf_resize_stack((int)(*arg));
-  } else {
-    ll_resize_stack(args->os_win, (int)(*arg));
+  int n = (int)(*arg);
+  int err = is_p_chi ? qf_resize_stack(n) : ll_resize_stack(args->os_win, n);
+
+  if (err == FAIL) {
+    *arg = args->os_oldval.data.integer;
+    return e_failed_resizing_quickfix_stack;
   }
 
   return NULL;
@@ -7178,7 +7193,8 @@ static Dict option_info_dict(vimoption_T *opt, int opt_flags, buf_T *buf, win_T 
 
   PUT_C(dict, "last_set_sid", INTEGER_OBJ(script_ctx.sc_sid));
   PUT_C(dict, "last_set_linenr", INTEGER_OBJ(script_ctx.sc_lnum));
-  PUT_C(dict, "last_set_chan", INTEGER_OBJ((int64_t)script_ctx.sc_chan));
+  PUT_C(dict, "last_set_chan",
+        INTEGER_OBJ(script_ctx.sc_sid == SID_API_CLIENT ? (int64_t)script_ctx.sc_chan : 0));
 
   PUT_C(dict, "type", CSTR_AS_OBJ(optval_type_name(options[get_opt_idx(opt)].type)));
   PUT_C(dict, "default", opt->def_val);

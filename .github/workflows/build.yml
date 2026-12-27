@@ -29,14 +29,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
-      CMAKE_URL: 'https://cmake.org/files/v3.16/cmake-3.16.0-Linux-x86_64.sh'
-      CMAKE_VERSION: '3.16.0'
+      CMAKE_URL: 'https://cmake.org/files/v3.19/cmake-3.19.0-Linux-x86_64.sh'
+      CMAKE_VERSION: '3.19.0'
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
-      - uses: ./.github/actions/setup
+      - uses: $/.github/actions/setup
 
       - name: Install minimum required version of cmake
         run: |
@@ -54,6 +54,8 @@ jobs:
       - name: Build dependencies
         run: make deps
 
+      - uses: $/.github/actions/cache-save
+
       - name: Build
         run: make CMAKE_FLAGS="-D CI_BUILD=ON -D CMAKE_INSTALL_PREFIX:PATH=$INSTALL_PREFIX"
 
@@ -68,10 +70,12 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: ./.github/actions/setup
+      - uses: $/.github/actions/setup
 
       - name: Build bundled dependencies
         run: make deps
+
+      - uses: $/.github/actions/cache-save
 
       # Hint: this is equivalent to the files commmited in: https://github.com/neovim/deps/tree/master/src
       - name: Clean bundled dependencies à la neovim/deps

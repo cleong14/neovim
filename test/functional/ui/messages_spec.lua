@@ -572,7 +572,7 @@ describe('ui/ext_messages', function()
       },
     })
 
-    -- No empty message event for empty option value
+    -- No empty message event for empty option value, no "history" from previous empty message
     feed(':set foldclose<CR>')
     screen:expect({
       grid = [[
@@ -580,7 +580,18 @@ describe('ui/ext_messages', function()
         ^line                     |
         {1:~                        }|*3
       ]],
-      messages = { { content = { { '  foldclose=' } }, history = true, kind = 'list_cmd' } },
+      messages = { { content = { { '  foldclose=' } }, kind = 'list_cmd' } },
+    })
+
+    -- No empty message event for an empty chunk of a non-empty message
+    feed(':lua vim.api.nvim_echo({ { "foo\\n" }, { "" } }, false, {})<CR>')
+    screen:expect({
+      grid = [[
+        line 1                   |
+        ^line                     |
+        {1:~                        }|*3
+      ]],
+      messages = { { content = { { 'foo\n' } }, kind = 'echo' } },
     })
 
     -- Indent message
@@ -1062,6 +1073,31 @@ describe('ui/ext_messages', function()
       {1:~}{11:~         }{1:              }|*2
       {3:[}{11:~         }{3:+]         foo}|
     ]])
+  end)
+
+  it("'showcmd' does not split a multibyte char when truncating", function()
+    command('set showcmd notimeout')
+
+    -- 2-byte UTF-8: 19*2 + 1 + 2 = 41 > SHOWCMD_BUFLEN - 1 (40), drops first 'β'
+    local lhs = ('β'):rep(19) .. 'xβ'
+    command('nnoremap ' .. lhs .. 'a x')
+    feed(lhs)
+    screen:expect { showcmd = { { ('β'):rep(18) .. 'xβ' } } }
+    feed('a')
+
+    -- 3-byte UTF-8: 13*3 + 1 + 3 = 43 > 40, drops first 'あ' (12*3 + 1 + 3 = 40 bytes)
+    lhs = ('あ'):rep(13) .. 'xあ'
+    command('nnoremap ' .. lhs .. 'a x')
+    feed(lhs)
+    screen:expect { showcmd = { { ('あ'):rep(12) .. 'xあ' } } }
+    feed('a')
+
+    -- 4-byte UTF-8: 10*4 + 1 + 4 = 45 > 40, drops first two '😂' (37 bytes)
+    lhs = ('😂'):rep(10) .. 'x😂'
+    command('nnoremap ' .. lhs .. 'a x')
+    feed(lhs)
+    screen:expect { showcmd = { { ('😂'):rep(8) .. 'x😂' } } }
+    feed('a')
   end)
 
   it('keeps history of message of different kinds', function()
@@ -1705,6 +1741,37 @@ describe('ui/builtin messages', function()
       [101] = { background = Screen.colors.Grey20 },
       [102] = { foreground = Screen.colors.Magenta1, bold = true },
     }
+  end)
+
+  it("'showcmd' truncates to SHOWCMD_COLS cells without splitting multibyte chars", function()
+    command('set showcmd notimeout')
+    command('nnoremap ' .. ('β'):rep(11) .. 'a x')
+    feed(('β'):rep(11))
+    screen:expect([[
+      ^                                                            |
+      {1:~                                                           }|*5
+                                                       ββββββββββ |
+    ]])
+    feed('a')
+
+    -- UTF-8 char containing 0x80 (K_SPECIAL, escaped in typebuf)
+    command('nnoremap ' .. ('À'):rep(11) .. 'a x')
+    feed(('À'):rep(11))
+    screen:expect([[
+      ^                                                            |
+      {1:~                                                           }|*5
+                                                       ÀÀÀÀÀÀÀÀÀÀ |
+    ]])
+    feed('a')
+
+    command('nnoremap ' .. ('あ'):rep(5) .. 'xa x')
+    feed(('あ'):rep(5) .. 'x')
+    screen:expect([[
+      ^                                                            |
+      {1:~                                                           }|*5
+                                                       ああああx  |
+    ]])
+    feed('a')
   end)
 
   it('supports multiline messages from rpc', function()
@@ -3111,7 +3178,7 @@ describe('pager', function()
       {4:-- More --}^                         |
     ]])
 
-    -- responds to resize, but text is not reflown
+    -- responds to resize, but text is not reflowed
     screen:try_resize(45, 5)
     screen:expect([[
       {2:adipisicing elit, sed do eiusmod te}          |
@@ -3122,7 +3189,7 @@ describe('pager', function()
     ]])
 
     -- can create empty space, as the command hasn't output the text below yet.
-    -- text is not reflown; existing lines get cut
+    -- text is not reflowed; existing lines get cut
     screen:try_resize(30, 12)
     screen:expect([[
       :lua error(_G.x)              |
@@ -3760,7 +3827,7 @@ describe('progress-message', function()
       )
     )
 
-    -- throws error if parcent is not in 0-100
+    -- throws error if percent is not in 0-100
     eq(
       "Invalid 'percent': out of range",
       t.pcall_err(

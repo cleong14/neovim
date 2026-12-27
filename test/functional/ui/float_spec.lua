@@ -706,6 +706,25 @@ describe('float window', function()
     assert_alive()
   end)
 
+  it('keeps double-width char when redraw below starts at its right half', function()
+    local screen = Screen.new(20, 5)
+    api.nvim_buf_set_lines(0, 0, -1, true, { 'abcdefghijklmnop' })
+    local buf = api.nvim_create_buf(false, true)
+    api.nvim_buf_set_lines(buf, 0, -1, true, { '日本語' })
+    api.nvim_open_win(buf, false, { relative = 'editor', row = 0, col = 0, width = 8, height = 1 })
+    screen:expect([[
+      {4:^日本語  }ijklmnop    |
+      {1:~                   }|*3
+                          |
+    ]])
+    -- column 3 is the right half of "本"
+    api.nvim_buf_set_text(0, 0, 3, 0, 4, { 'X' })
+    screen:expect_unchanged()
+    -- column 4 is the left half of "語"
+    api.nvim_buf_set_text(0, 0, 4, 0, 5, { 'X' })
+    screen:expect_unchanged()
+  end)
+
   describe('with only one tabpage,', function()
     local float_opts = { relative = 'editor', row = 1, col = 1, width = 1, height = 1 }
     local old_buf, old_win
@@ -1141,7 +1160,7 @@ describe('float window', function()
     ]])
     command('tabnew | tabnext')
     screen:expect([[
-      {5: }{100:3}{5:  Name] }{24: No Name]X}|
+      {5: }{100:3}{5: Name] }{24: o Name] }{2: }{24:X}|
       ^             {31:┌─────┐}|
       {1:~            }{31:│}{4:     }{31:│}|
       {1:~            }{31:└─────┘}|
@@ -1153,7 +1172,7 @@ describe('float window', function()
     ]])
     command('vsplit')
     screen:expect([[
-      {5: }{100:4}{5:  Name] }{24: No Name]X}|
+      {5: }{100:4}{5: Name] }{24: o Name] }{2: }{24:X}|
       ^             {31:┌─────┐}|
       {1:~            }{31:│}{4:     }{31:│}|
       {1:~            }{31:└─────┘}|
@@ -1167,7 +1186,7 @@ describe('float window', function()
     command('quit')
     api.nvim_win_set_config(tabwin, { relative = 'tabline', border = 'single', width = 5, height = 1, row = 1, col = 0 })
     screen:expect([[
-      {5: }{100:3}{5:  Name] }{24: No Name]X}|
+      {5: }{100:3}{5: Name] }{24: o Name] }{2: }{24:X}|
       ^                    |
       {31:┌─────┐}{1:             }|
       {31:│}{4:     }{31:│}{1:             }|

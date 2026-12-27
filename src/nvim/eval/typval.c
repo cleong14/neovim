@@ -1232,7 +1232,7 @@ static int item_compare(const void *s1, const void *s2, bool keep_zero)
 
     res = n1 == n2 ? 0 : n1 > n2 ? 1 : -1;
     if (res == 0 && !keep_zero) {
-      res = si1->idx > si2->idx ? 1 : -1;
+      res = si1->idx == si2->idx ? 0 : si1->idx > si2->idx ? 1 : -1;
     }
     return res;
   }
@@ -1290,7 +1290,7 @@ item_compare_end:
   if (res == 0 && !keep_zero) {
     // WARNING: When using uniq si1 and si2 are actually listitem_T **, no
     // indexes are there.
-    res = si1->idx > si2->idx ? 1 : -1;
+    res = si1->idx == si2->idx ? 0 : si1->idx > si2->idx ? 1 : -1;
   }
   return res;
 }
@@ -1358,7 +1358,7 @@ static int item_compare2(const void *s1, const void *s2, bool keep_zero)
   if (res == 0 && !keep_zero) {
     // WARNING: When using uniq si1 and si2 are actually listitem_T **, no
     // indexes are there.
-    res = si1->idx > si2->idx ? 1 : -1;
+    res = si1->idx == si2->idx ? 0 : si1->idx > si2->idx ? 1 : -1;
   }
 
   return res;
@@ -3241,8 +3241,8 @@ void tv_blob_remove(typval_T *argvars, typval_T *rettv, const char *arg_errmsg)
         return;
       }
       blob_T *const blob = tv_blob_alloc();
-      blob->bv_ga.ga_len = (int)(end - idx + 1);
       ga_grow(&blob->bv_ga, (int)(end - idx + 1));
+      blob->bv_ga.ga_len = (int)(end - idx + 1);
 
       uint8_t *const p = (uint8_t *)b->bv_ga.ga_data;
       memmove(blob->bv_ga.ga_data, p + idx, (size_t)(end - idx + 1));

@@ -1,5 +1,7 @@
 #include <assert.h>
+#include <limits.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <uv.h>
 
@@ -33,13 +35,13 @@ Object unpack(const char *data, size_t size, Arena *arena, Error *err)
     api_set_error(err, kErrorTypeException, "object was too deep to unpack");
   } else if (result == MPACK_EOF) {
     api_set_error(err, kErrorTypeException, "incomplete msgpack string");
-  } else if (result == MPACK_ERROR) {
+  } else if (result != MPACK_OK) {  // MPACK_ERROR, MPACK_EXCEPTION.
     api_set_error(err, kErrorTypeException, "invalid msgpack string");
   } else if (result == MPACK_OK && size) {
     api_set_error(err, kErrorTypeException, "trailing data in msgpack string");
   }
 
-  return unpacker.result;
+  return ERROR_SET(err) ? NIL : unpacker.result;  // Result may be partially initialized.
 }
 
 static void api_parse_enter(mpack_parser_t *parser, mpack_node_t *node)
@@ -82,6 +84,15 @@ static void api_parse_enter(mpack_parser_t *parser, mpack_node_t *node)
     result = &p->result;
   }
 
+#if SIZE_MAX <= UINT32_MAX
+  // Allocation size (plus arena overhead) would overflow, e.g. array32 header with length 0xffffffff.
+  size_t item_size = (node->tok.type == MPACK_TOKEN_ARRAY || node->tok.type == MPACK_TOKEN_MAP)
+                     ? sizeof(KeyValuePair) : 1;
+  if (node->tok.length > SIZE_MAX / 2 / item_size) {
+    MPACK_THROW(parser);
+  }
+#endif
+
   switch (node->tok.type) {
   case MPACK_TOKEN_NIL:
     *result = NIL;
@@ -101,7 +112,10 @@ static void api_parse_enter(mpack_parser_t *parser, mpack_node_t *node)
 
   case MPACK_TOKEN_BIN:
   case MPACK_TOKEN_STR: {
-    char *mem = arena_alloc(&p->arena, node->tok.length + 1, false);
+    char *mem = arena_try_alloc(&p->arena, (size_t)node->tok.length + 1, false);
+    if (!mem) {
+      MPACK_THROW(parser);
+    }
     mem[node->tok.length] = NUL;
     String str = { .data = mem, .size = node->tok.length };
     if (key_location) {
@@ -114,6 +128,7 @@ static void api_parse_enter(mpack_parser_t *parser, mpack_node_t *node)
   }
   case MPACK_TOKEN_EXT:
     // handled in chunk; but save result location
+    *result = NIL;  // Zero-length ext has no chunk.
     node->data[0].p = result;
     break;
   case MPACK_TOKEN_CHUNK:
@@ -157,17 +172,21 @@ static void api_parse_enter(mpack_parser_t *parser, mpack_node_t *node)
     break;
 
   case MPACK_TOKEN_ARRAY: {
-    Array arr = KV_INITIAL_VALUE;
-    kv_fixsize_arena(&p->arena, arr, node->tok.length);
-    kv_size(arr) = node->tok.length;
+    Array arr = { .size = node->tok.length, .capacity = node->tok.length };
+    arr.items = arena_try_alloc(&p->arena, sizeof(*arr.items) * arr.capacity, true);
+    if (!arr.items) {
+      MPACK_THROW(parser);
+    }
     *result = ARRAY_OBJ(arr);
     node->data[0].p = result;
     break;
   }
   case MPACK_TOKEN_MAP: {
-    Dict dict = KV_INITIAL_VALUE;
-    kv_fixsize_arena(&p->arena, dict, node->tok.length);
-    kv_size(dict) = node->tok.length;
+    Dict dict = { .size = node->tok.length, .capacity = node->tok.length };
+    dict.items = arena_try_alloc(&p->arena, sizeof(*dict.items) * dict.capacity, true);
+    if (!dict.items) {
+      MPACK_THROW(parser);
+    }
     *result = DICT_OBJ(dict);
     node->data[0].p = result;
     break;
@@ -388,13 +407,15 @@ bool unpacker_parse_redraw(Unpacker *p)
   size_t size = p->read_size;
   GridLineEvent *g = &p->grid_line_event;
 
+// Rejects a token of the wrong type, or a length (e.g. array count) that exceeds int.
 #define NEXT_TYPE(tok, typ) \
   result = mpack_rtoken(&data, &size, &tok); \
   if (result == MPACK_EOF) { \
     return false; \
-  } else if (result || (tok.type != typ \
-                        && !(typ == MPACK_TOKEN_STR && tok.type == MPACK_TOKEN_BIN) \
-                        && !(typ == MPACK_TOKEN_SINT && tok.type == MPACK_TOKEN_UINT))) { \
+  } else if (result || tok.length > INT_MAX \
+             || (tok.type != typ \
+                 && !(typ == MPACK_TOKEN_STR && tok.type == MPACK_TOKEN_BIN) \
+                 && !(typ == MPACK_TOKEN_SINT && tok.type == MPACK_TOKEN_UINT))) { \
     p->state = -1; \
     return false; \
   }
@@ -415,7 +436,10 @@ bool unpacker_parse_redraw(Unpacker *p)
     }
 
     NEXT_TYPE(tok, MPACK_TOKEN_STR);
-    if (tok.length > size) {
+    if (tok.length > 100) {  // Too long for any event name (same limit as method names).
+      p->state = -1;
+      return false;
+    } else if (tok.length > size) {
       return false;
     }
 
@@ -471,7 +495,16 @@ bool unpacker_parse_redraw(Unpacker *p)
       }
 
       NEXT_TYPE(tok, MPACK_TOKEN_STR);
-      if (tok.length > size) {
+      if (tok.length >= MAX_SCHAR_SIZE) {  // Too long for schar_from_buf().
+        p->state = -1;
+        return false;
+      } else if (tok.length > size) {
+        return false;
+      } else if (tok.length > 0 && (uint8_t)data[0] == 0xFF) {  // schar_T glyph-index marker.
+        p->state = -1;
+        return false;
+      } else if (memchr(data, NUL, tok.length)) {  // NUL disallowed by schar_from_buf().
+        p->state = -1;
         return false;
       }
 
@@ -700,7 +733,6 @@ bool unpack_keydict(void *retval, FieldHashfn hashy, AdditionalDataBuilder *ad, 
         return false;
       }
       StringArray *a = (StringArray *)mem;
-      kv_ensure_space(*a, (size_t)len);
       for (size_t j = 0; j < (size_t)len; j++) {
         String item = unpack_string(data, size);
         if (!item.data) {

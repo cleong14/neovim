@@ -3194,7 +3194,7 @@ dict_T *create_environment(const dictitem_T *job_env, const bool clear_env, cons
     uv_env_item_t *envitems;
     int envcount;
     if (uv_os_environ(&envitems, &envcount) == 0) {
-      for (int i = 0; i < envcount; i++) {
+      for (int i = envcount - 1; i >= 0; i--) {
         const char *name = envitems[i].name;
         size_t namelen = strlen(name);
 #ifdef MSWIN
@@ -3204,6 +3204,12 @@ dict_T *create_environment(const dictitem_T *job_env, const bool clear_env, cons
           name = NameBuff;
         }
 #endif
+        if (tv_dict_find(env, name, (ptrdiff_t)namelen) != NULL) {
+          // Since we're traversing from the end of the env block to the front, any
+          // duplicate names encountered should be ignored.  This preserves the
+          // semantics of env vars defined later in the env block taking precedence.
+          continue;
+        }
         tv_dict_add_str(env, name, namelen, envitems[i].value);
       }
       uv_os_free_environ(envitems, envcount);
@@ -4794,16 +4800,13 @@ static void f_rand(typval_T *argvars, typval_T *rettv, EvalFuncData fptr)
     typval_T *const tvy = TV_LIST_ITEM_TV(tv_list_find(l, 1));
     typval_T *const tvz = TV_LIST_ITEM_TV(tv_list_find(l, 2));
     typval_T *const tvw = TV_LIST_ITEM_TV(tv_list_find(l, 3));
-    if (tvx->v_type != VAR_NUMBER) {
+    if (tvx == NULL || tvy == NULL || tvz == NULL || tvw == NULL) {
       goto theend;
     }
-    if (tvy->v_type != VAR_NUMBER) {
-      goto theend;
-    }
-    if (tvz->v_type != VAR_NUMBER) {
-      goto theend;
-    }
-    if (tvw->v_type != VAR_NUMBER) {
+    if (tvx->v_type != VAR_NUMBER
+        || tvy->v_type != VAR_NUMBER
+        || tvz->v_type != VAR_NUMBER
+        || tvw->v_type != VAR_NUMBER) {
       goto theend;
     }
     uint32_t x = (uint32_t)tvx->vval.v_number;

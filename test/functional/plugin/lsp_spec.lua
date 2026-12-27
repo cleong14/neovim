@@ -185,11 +185,11 @@ describe('LSP', function()
       eq(
         false,
         exec_lua(function()
-          return vim.lsp.get_client_by_id(_G.TEST_CLIENT1).is_stopped()
+          return vim.lsp.get_client_by_id(_G.TEST_CLIENT1):is_stopped()
         end)
       )
       exec_lua(function()
-        return vim.lsp.get_client_by_id(_G.TEST_CLIENT1).stop()
+        return vim.lsp.get_client_by_id(_G.TEST_CLIENT1):stop()
       end)
       retry(nil, 4000, function()
         eq(
@@ -828,7 +828,7 @@ describe('LSP', function()
         test_rpc_server {
           test_name = 'basic_init',
           on_init = function(c)
-            c.stop()
+            c:stop()
           end,
           on_setup = function()
             result = exec_lua(function()
@@ -5218,7 +5218,7 @@ describe('LSP', function()
         eq({ 1, 'did_open', 0, 'did_close', 1, 'clients' }, test_messages())
       end)
 
-      -- Set to anohter lsp-supported filetype 'bar', confirm didClose and didOpen are sent.
+      -- Set to another lsp-supported filetype 'bar', confirm didClose and didOpen are sent.
       exec_lua([[vim.bo.filetype = 'bar']])
       retry(nil, 1000, function()
         eq({ 2, 'did_open', 1, 'did_close', 1, 'clients' }, test_messages())

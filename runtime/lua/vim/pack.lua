@@ -1,7 +1,6 @@
 --- @brief
 ---
---- Install, update, and delete external plugins. WARNING: It is still considered
---- experimental, yet should be stable enough for daily use.
+--- Install, update, and delete external plugins.
 ---
 ---Manages plugins only in a dedicated [vim.pack-directory]() (see |packages|):
 ---`site/pack/core/opt` subdirectory of "data" |standard-path|. Subdirectory `site` of "data"
@@ -401,7 +400,15 @@ end
 --- @return string[]
 local function git_get_branches(cwd)
   local def_branch = git_get_default_branch(cwd)
-  local cmd = { 'branch', '--remote', '--list', '--format=%(refname:short)', '--', 'origin/**' }
+  local cmd = {
+    'branch',
+    '--no-column',
+    '--remote',
+    '--list',
+    '--format=%(refname:short)',
+    '--',
+    'origin/**',
+  }
   local stdout = git_cmd(cmd, cwd)
   local res = {} --- @type string[]
   for l in vim.gsplit(stdout, '\n') do
@@ -1033,6 +1040,11 @@ local function lock_write()
   local data = vim.json.encode(lock, { indent = '  ', sort_keys = true })
   assert(uv.fs_write(fd, data .. '\n'))
   assert(uv.fs_close(fd))
+
+  -- Ensure lockfile and plugin directory are both present
+  if uv.fs_stat(get_plug_dir()) == nil then
+    vim.fn.mkdir(get_plug_dir(), 'p')
+  end
 end
 
 --- @param names string[]
@@ -1066,9 +1078,6 @@ local function lock_sync(confirm, specs)
 
   -- Compute installed plugins
   local plug_dir = get_plug_dir()
-  if uv.fs_stat(plug_dir) == nil then
-    vim.fn.mkdir(plug_dir, 'p')
-  end
 
   -- NOTE: The directory traversal is done on every startup, but it is very fast.
   -- Also, single `vim.fs.dir()` scales better than on demand `uv.fs_stat()` checks.
@@ -1127,7 +1136,22 @@ local function lock_sync(confirm, specs)
       return a.spec.name < b.spec.name
     end)
     git_ensure_exec()
+    local plugin_lock_before = vim.deepcopy(plugin_lock)
     install_list(to_install, confirm)
+
+    if not vim.deep_equal(plugin_lock_before, plugin_lock) then
+      lock_write()
+    end
+
+    local errors = {} --- @type string[]
+    for _, p in ipairs(to_install) do
+      if p.info.err ~= '' then
+        errors[#errors + 1] = ('`%s`:\n%s'):format(p.spec.name, p.info.err)
+      end
+    end
+    if #errors > 0 then
+      notify('\n\n' .. table.concat(errors, '\n\n'), 'WARN')
+    end
   end
 
   if #to_repair > 0 then
@@ -1383,7 +1407,7 @@ local function show_confirm_buf(lines, on_finish)
   end
   cancel_au_id = nvim_on('WinClosed', nil, { nested = true }, on_cancel)
 
-  -- Set buffer-local options last (so that user autocmmands could override)
+  -- Set buffer-local options last (so that user autocommands could override)
   vim.bo[bufnr].modified = false
   vim.bo[bufnr].modifiable = false
   vim.bo[bufnr].buftype = 'acwrite'

@@ -1,7 +1,8 @@
-/// Nvim's own UI client, which attaches to a child or remote Nvim server.
+/// Nvim's own UI client (the "builtin TUI"), which attaches to a child or remote Nvim server.
 
 #include <assert.h>
 #include <limits.h>
+#include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -26,6 +27,7 @@
 #include "nvim/msgpack_rpc/channel_defs.h"
 #include "nvim/os/os.h"
 #include "nvim/profile.h"
+#include "nvim/strings.h"
 #include "nvim/tui/tui.h"
 #include "nvim/tui/tui_defs.h"
 #include "nvim/ui.h"
@@ -41,7 +43,7 @@ static int tui_width = 0;
 static int tui_height = 0;
 static char *tui_term = "";
 static bool tui_rgb = false;
-static char *detached_addr = NULL;  ///< Server address from which `:detach` disconnected.
+static char exit_msg[IOSIZE];  /// Message printed after TUI stops (e.g. detach or fatal error).
 
 // uncrustify:off
 #include "ui_client.c.generated.h"
@@ -193,17 +195,23 @@ void ui_client_run(const char *server_addr)
   }
 }
 
-void ui_client_stop(void)
+/// Stops the TUI and prints `exit_msg` (if any).
+///
+/// @param status  Server exit code, or 0.
+/// @return Exit code: `status` if nonzero, else the "error_exit" status.
+int ui_client_stop(int status)
 {
   ui_client_attached = false;
   if (!tui_is_stopped(tui)) {
-    tui_stop(tui);
+    // Nonzero `status` not announced by "error_exit" (`:1cquit`) is likely a server crash.
+    // Stay on the alternate screen, so its stderr remains visible. #21608
+    tui_stop(tui, status != 0 && status != MAX(ui_client_error_exit, 0));
   }
-  if (detached_addr) {
-    fprintf(stderr, "Detached from: %s\nTo reattach run :connect or nvim +\"connect <address>\"\n",
-            detached_addr);
-    XFREE_CLEAR(detached_addr);
+  if (*exit_msg) {
+    fprintf(stderr, "%s\n", exit_msg);
+    exit_msg[0] = NUL;
   }
+  return status ? status : MAX(ui_client_error_exit, 0);
 }
 
 void ui_client_set_size(int width, int height)
@@ -217,6 +225,24 @@ void ui_client_set_size(int width, int height)
   }
   tui_width = width;
   tui_height = height;
+}
+
+/// Validates the args of UI event `name`. `kObjectTypeNil` accepts any type.
+static bool ui_client_check_args(const char *name, Array args, const ObjectType *types,
+                                 size_t ntypes)
+{
+  if (args.size < ntypes) {
+    ELOG("Invalid UI event: '%s' expected %zu args, got %zu", name, ntypes, args.size);
+    return false;
+  }
+  for (size_t i = 0; i < ntypes; i++) {
+    if (types[i] != kObjectTypeNil && args.items[i].type != types[i]) {
+      ELOG("Invalid UI event: '%s' arg %zu: expected %s, got %s", name, i + 1,
+           api_typename(types[i]), api_typename(args.items[i].type));
+      return false;
+    }
+  }
+  return true;
 }
 
 UIClientHandler ui_client_get_redraw_handler(const char *name, size_t name_len, Error *error)
@@ -259,11 +285,8 @@ static HlAttrs ui_client_dict2hlattrs(Dict d, bool rgb)
 
 void ui_client_event_grid_resize(Array args)
 {
-  if (args.size < 3
-      || args.items[0].type != kObjectTypeInteger
-      || args.items[1].type != kObjectTypeInteger
-      || args.items[2].type != kObjectTypeInteger) {
-    ELOG("Invalid UI event: 'grid_resize' wrong type");
+  static const ObjectType types[] = { kObjectTypeInteger, kObjectTypeInteger, kObjectTypeInteger };
+  if (!ui_client_check_args("grid_resize", args, types, ARRAY_SIZE(types))) {
     return;
   }
 
@@ -296,7 +319,7 @@ void ui_client_event_raw_line(GridLineEvent *g)
   int grid = g->args[0];
   int row = g->args[1];
   int startcol = g->args[2];
-  Integer endcol = startcol + g->coloff;
+  Integer endcol = (Integer)startcol + g->coloff;
   Integer clearcol = endcol + g->clear_width;
   LineFlags lineflags = g->wrap ? kLineFlagWrap : 0;
 
@@ -304,11 +327,32 @@ void ui_client_event_raw_line(GridLineEvent *g)
                (const schar_T *)grid_line_buf_char, grid_line_buf_attr);
 }
 
+/// Handles the "screenshot" ui-event.
+void ui_client_event_screenshot(Array args)
+{
+  static const ObjectType types[] = { kObjectTypeString };
+  if (!ui_client_check_args("screenshot", args, types, ARRAY_SIZE(types))) {
+    return;
+  }
+  StringBuilder data = KV_INITIAL_VALUE;
+  tui_screenshot(tui, &data);
+  MAXSIZE_TEMP_ARRAY(lua_args, 2);
+  ADD_C(lua_args, args.items[0]);
+  ADD_C(lua_args, STRING_OBJ(cbuf_as_string(data.items, data.size)));
+  MAXSIZE_TEMP_ARRAY(exec_args, 2);
+  ADD_C(exec_args, STATIC_CSTR_AS_OBJ("local path, data = ... "
+                                      "local f = assert(io.open(path, 'wb')) "
+                                      "f:write(data) f:close()"));
+  ADD_C(exec_args, ARRAY_OBJ(lua_args));
+  rpc_send_event(ui_client_channel_id, "nvim__exec_lua_fast", exec_args);
+  kv_destroy(data);
+}
+
 /// Handles the "connect" ui-event.
 void ui_client_event_connect(Array args)
 {
-  if (args.size < 1 || args.items[0].type != kObjectTypeString) {
-    ELOG("Error handling UI event 'connect'");
+  static const ObjectType types[] = { kObjectTypeString };
+  if (!ui_client_check_args("connect", args, types, ARRAY_SIZE(types))) {
     return;
   }
 
@@ -329,20 +373,19 @@ static void channel_connect_event(void **argv)
   uint64_t chan = channel_connect(is_tcp, server_addr, true, false, on_data, 500, &err);
 
   if (!strequal(err, "")) {
-    ELOG("Cannot connect to server %s: %s", server_addr, err);
-    ui_client_stop();  // Leave the alternate screen, so the message is visible.
+    ELOG("Cannot connect to server %.100s: %s", server_addr, err);
+    ui_client_stop(0);  // Leave the alternate screen, and print the "Detached from" hint.
     fprintf(stderr, "Cannot connect to server %s: %s\n", server_addr, err);
     xfree(server_addr);
-    ui_client_exit_status = 1;
     os_exit(1);
   }
 
-  XFREE_CLEAR(detached_addr);  // Attached to the new server instead.
+  exit_msg[0] = NUL;  // Attached to the new server instead.
   ui_client_channel_id = chan;
   set_chan_addr(server_addr);
   ui_client_attach(tui_width, tui_height, tui_term, tui_rgb);
 
-  ILOG("Connected to server %s on channel %" PRId64, server_addr, chan);
+  ILOG("Connected to server %.100s on channel %" PRId64, server_addr, chan);
   xfree(server_addr);
 }
 
@@ -390,18 +433,15 @@ void ui_client_attach_to_restarted_server(bool error_restart)
 
   restart_pending = false;
 
-  if (args.size < 1 || args.items[0].type != kObjectTypeString) {
-    ELOG("Error handling ui event 'restart'");
+  static const ObjectType types[] = { kObjectTypeString, kObjectTypeArray };
+  if (!ui_client_check_args(start_server ? "_set_restart_on_crash_exit" : "restart", args, types,
+                            start_server ? 2 : 1)) {  // "restart" requires only the first.
     goto cleanup;
   }
 
   uint64_t chan_id;
   const char *first_arg = args.items[0].data.string.data;
   if (start_server) {  // Restart after server crash.
-    if (args.size < 2 || args.items[1].type != kObjectTypeArray) {
-      ELOG("Error handling ui event 'restart'");
-      goto cleanup;
-    }
     Array cmdargs = args.items[1].data.array;
     char **argv = xcalloc(cmdargs.size + 1, sizeof(char *));
     for (size_t i = 0; i < cmdargs.size; i++) {
@@ -414,13 +454,15 @@ void ui_client_attach_to_restarted_server(bool error_restart)
     }
     chan_id = ui_client_start_server(first_arg, cmdargs.size, argv);
     xfree(argv);
-    ui_client_error_exit = -1;
+    if (chan_id == 0) {  // Exit with the crashed server's status.
+      goto cleanup;
+    }
   } else {  // "restart" UI event: connect to the new server.
     bool is_tcp = socket_address_tcp_host_end(first_arg) != NULL;
     const char *err = NULL;
     chan_id = channel_connect(is_tcp, first_arg, true, false, CALLBACK_READER_INIT, 500, &err);
     if (err != NULL) {
-      ELOG("cannot connect to server %s: %s", first_arg, err);
+      ELOG("cannot connect to server %.100s: %s", first_arg, err);
       goto cleanup;
     }
     if (args.size > 1 && args.items[1].type == kObjectTypeDict) {
@@ -434,9 +476,11 @@ void ui_client_attach_to_restarted_server(bool error_restart)
 
   // Client-side server re-attach.
   ui_client_channel_id = chan_id;
+  ui_client_error_exit = -1;  // Attached to the new server instead.
+  exit_msg[0] = NUL;
   ui_client_attach(tui_width, tui_height, tui_term, tui_rgb);
 
-  ILOG("restarted server address=%s id=%" PRId64, first_arg, chan_id);
+  ILOG("restarted server address=%.100s id=%" PRId64, first_arg, chan_id);
 cleanup:
   api_free_array(restart_args);
   restart_args = (Array)ARRAY_DICT_INIT;
@@ -444,19 +488,32 @@ cleanup:
   restart_args_after_crash_exit = (Array)ARRAY_DICT_INIT;
 }
 
+/// The UI client will exit with `status` and print `msg`.
+void ui_client_set_error_exit(int status, const char *msg, ...)
+  FUNC_ATTR_PRINTF(2, 3)
+{
+  ui_client_error_exit = status;
+  va_list ap;
+  va_start(ap, msg);
+  vim_vsnprintf(exit_msg, sizeof(exit_msg), msg, ap);
+  va_end(ap);
+}
+
 /// Handles the "error_exit" ui-event.
 void ui_client_event_error_exit(Array args)
 {
-  if (args.size < 1
-      || args.items[0].type != kObjectTypeInteger) {
-    ELOG("Error handling ui event 'error_exit'");
+  static const ObjectType types[] = { kObjectTypeInteger };
+  if (!ui_client_check_args("error_exit", args, types, ARRAY_SIZE(types))) {
     return;
   }
   ui_client_error_exit = (int)args.items[0].data.integer;
-  XFREE_CLEAR(detached_addr);
+  exit_msg[0] = NUL;
   if (args.size > 1 && args.items[1].type == kObjectTypeString
       && args.items[1].data.string.size > 0) {
-    detached_addr = string_to_cstr(args.items[1].data.string);
+    String addr = args.items[1].data.string;
+    vim_snprintf(exit_msg, sizeof(exit_msg),
+                 "Detached from: %.*s\nTo reattach run :connect or nvim +\"connect <address>\"",
+                 (int)addr.size, addr.data);
   }
 }
 
@@ -464,7 +521,6 @@ void ui_client_event_error_exit(Array args)
 void ui_client_free_all_mem(void)
 {
   tui_free_all_mem(tui);
-  xfree(detached_addr);
   xfree(grid_line_buf_char);
   xfree(grid_line_buf_attr);
 }

@@ -381,11 +381,12 @@ static int put_view(FILE *fd, win_T *wp, tabpage_T *tp, bool add_edit, unsigned 
       // Editing a file in this buffer: use ":edit file".
       // This may have side effects! (e.g., compressed or network file).
       //
-      // Note, if a buffer for that file already exists, use :badd to
-      // edit that buffer, to not lose folding information (:edit resets
-      // folds in other buffers)
+      // Reuse the existing buffer by number: :edit resets folds and
+      // :buffer would interpret the file name as a pattern.
       if (fprintf(fd,
-                  "if bufexists(fnamemodify(\"%s\", \":p\")) | buffer %s | else | edit %s | endif\n"
+                  "if bufexists(fnamemodify(\"%s\", \":p\"))"
+                  " | execute 'buffer' bufadd(fnamemodify(\"%s\", \":p\"))"
+                  " | else | edit %s | endif\n"
                   // Fixup :terminal buffer name. #7836
                   "if &buftype ==# 'terminal'\n"
                   "  silent file %s\n"
@@ -1061,16 +1062,15 @@ void ex_mkrc(exarg_T *eap)
         dirnow = xmalloc(MAXPATHL);
 
         // Change to session file's dir.
-        if (os_dirname(dirnow, MAXPATHL) == FAIL
-            || os_chdir(dirnow) != 0) {
+        if (refresh_cwd(dirnow) == FAIL || os_chdir(dirnow) != 0) {
           *dirnow = NUL;
         }
         if (*dirnow != NUL && (ssop_flags & kOptSsopFlagSesdir)) {
-          if (vim_chdirfile(fname, kCdCauseOther) == OK) {
+          if (vim_chdirfile(fname) == OK) {
             shorten_fnames(true);
           }
-        } else if (*dirnow != NUL
-                   && (ssop_flags & kOptSsopFlagCurdir) && globaldir != NULL) {
+        } else if (*dirnow != NUL && (ssop_flags & kOptSsopFlagCurdir) && globaldir != NULL
+                   && strcmp(globaldir, dirnow) != 0) {  // A scope-local dir is in effect.
           if (os_chdir(globaldir) == 0) {
             shorten_fnames(true);
           }
@@ -1080,8 +1080,8 @@ void ex_mkrc(exarg_T *eap)
 
         // restore original dir
         if (*dirnow != NUL && ((ssop_flags & kOptSsopFlagSesdir)
-                               || ((ssop_flags & kOptSsopFlagCurdir) && globaldir !=
-                                   NULL))) {
+                               || ((ssop_flags & kOptSsopFlagCurdir) && globaldir != NULL
+                                   && strcmp(globaldir, dirnow) != 0))) {
           if (os_chdir(dirnow) != 0) {
             emsg(_(e_prev_dir));
           }

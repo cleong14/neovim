@@ -2201,7 +2201,11 @@ static int vim_regsub_both(char *source, typval_T *expr, char *dest, int destlen
         funcexe_T funcexe = FUNCEXE_INIT;
         funcexe.fe_argv_func = fill_submatch_list;
         funcexe.fe_evaluate = true;
-        if (expr->v_type == VAR_FUNC) {
+        if ((expr->v_type == VAR_FUNC && expr->vval.v_string == NULL)
+            || (expr->v_type == VAR_PARTIAL && expr->vval.v_partial == NULL)) {
+          emsg(_(e_empty_function_name));
+          rettv.v_type = VAR_UNKNOWN;
+        } else if (expr->v_type == VAR_FUNC) {
           s = expr->vval.v_string;
           call_func(s, -1, &rettv, 1, argv, &funcexe);
         } else if (expr->v_type == VAR_PARTIAL) {
@@ -7685,7 +7689,7 @@ static int regtry(bt_regprog_T *prog, colnr_T col, proftime_T *tm, int *timed_ou
 {
   rex.input = rex.line + col;
   rex.need_clear_subexpr = true;
-  // Clear the external match subpointers if necessaey.
+  // Clear the external match subpointers if necessary.
   rex.need_clear_zsubexpr = (prog->reghasz == REX_SET);
 
   if (regmatch(&prog->program[1], tm, timed_out) == 0) {

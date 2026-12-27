@@ -226,8 +226,12 @@ the editor.
 	however a UI might still use such options when rendering raw text
 	sent from Nvim, like for |ui-cmdline|.
 
-["chdir", path] ~
-	The |current-directory| changed to `path`.
+["chdir", path, host] ~
+	The |current-directory| changed. UI should ignore this if `host` does
+	not match the current machine.
+
+	- `path`: The new current directory.
+	- `host`: |hostname()| of the machine where `path` is.
 
 ["mode_change", mode, mode_idx] ~
 	Editor mode changed.  The `mode` parameter is a string representing
@@ -249,6 +253,7 @@ the editor.
 	Indicates to the UI that it must stop rendering the cursor. This event
 	is misnamed and does not actually have anything to do with busyness.
 
+							*ui-event-connect*
 ["connect", server_addr] ~
 	User invoked the |:connect| command. Nvim detached the current UI.
 

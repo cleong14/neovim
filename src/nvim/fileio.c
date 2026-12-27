@@ -105,6 +105,11 @@
 
 static const char *e_auchangedbuf = N_("E812: Autocommands changed buffer or buffer name");
 
+/// CWD at the last shorten_fnames(): the parent dir of relative buffer names. Empty if unknown.
+static char fnames_dir[MAXPATHL] = "";
+/// PERF: Incremented when `fnames_dir` changes, i.e. Nvim changed CWD. Avoids slow getcwd() check.
+static unsigned fnames_gen = 0;
+
 // Bitmask with 0x80 set in each byte of a uint64_t word, used to detect
 // non-ASCII bytes (high bit set) in multiple bytes at once.
 #define NONASCII_MASK (((uint64_t)(-1) / 0xFF) * 0x80)
@@ -175,6 +180,19 @@ static char *readfile_progress(char *s, char *msg_id, char *status, int percent,
   char *rv = msg_progress(s, msg_id, status, percent, 0, hist, s != NULL, false);
   buf->b_locked--;
   return rv;
+}
+
+/// @return true if `fname` is (still) equivalent to curbuf file, eg "./f" if `b_fname` is now "f".
+static bool is_curbuf_fname(const char *fname)
+{
+  if (fname == NULL) {
+    return curbuf->b_fname == NULL;
+  }
+  // Resolve even if unchanged: after a raw chdir, a relative name is another file.
+  char *ffname = fix_fname(fname);  // Like `b_ffname`.
+  bool same = !otherfile(ffname);
+  xfree(ffname);
+  return same;
 }
 
 /// Read lines from file "fname" into the buffer after line "from".
@@ -304,8 +322,8 @@ int readfile(char *fname, char *sfname, linenr_T from, linenr_T lines_to_skip,
   old_b_ffname = curbuf->b_ffname;
   using_b_ffname = (fname == curbuf->b_ffname) || (sfname == curbuf->b_ffname);
   using_b_fname = (fname == curbuf->b_fname) || (sfname == curbuf->b_fname);
-  // Continue with a copy of `b_fname`. Compare by content: a CWD round trip (e.g. ctx_switch enters
-  // a :bcd dir) may reallocate `b_fname`.
+  // Continue with a copy of `b_fname`: a CWD round trip (e.g. ctx_switch enters a :bcd dir) may
+  // reallocate or re-shorten `b_fname`.
   if (curbuf->b_fname != NULL) {
     old_b_fname = xstrdup(curbuf->b_fname);
     fname = fname == curbuf->b_fname ? old_b_fname : fname;
@@ -512,8 +530,7 @@ int readfile(char *fname, char *sfname, linenr_T from, linenr_T lines_to_skip,
         if (curbuf != old_curbuf
             || (using_b_ffname
                 && (old_b_ffname != curbuf->b_ffname))
-            || (using_b_fname
-                && !strequal(old_b_fname, curbuf->b_fname))) {
+            || (using_b_fname && !is_curbuf_fname(old_b_fname))) {
           emsg(_(e_auchangedbuf));
           goto theend;
         }
@@ -585,7 +602,7 @@ int readfile(char *fname, char *sfname, linenr_T from, linenr_T lines_to_skip,
     if (!read_stdin
         && (curbuf != old_curbuf
             || (using_b_ffname && (old_b_ffname != curbuf->b_ffname))
-            || (using_b_fname && !strequal(old_b_fname, curbuf->b_fname)))) {
+            || (using_b_fname && !is_curbuf_fname(old_b_fname)))) {
       emsg(_(e_auchangedbuf));
       if (!read_buffer) {
         close(fd);
@@ -690,7 +707,7 @@ int readfile(char *fname, char *sfname, linenr_T from, linenr_T lines_to_skip,
     // (cd for example) if it invalidates fname or sfname.
     if (!read_stdin && (curbuf != old_curbuf
                         || (using_b_ffname && (old_b_ffname != curbuf->b_ffname))
-                        || (using_b_fname && !strequal(old_b_fname, curbuf->b_fname))
+                        || (using_b_fname && !is_curbuf_fname(old_b_fname))
                         || (fd = os_open(fname, O_RDONLY, 0)) < 0)) {
       no_wait_return--;
       msg_scroll = msg_save;
@@ -2483,24 +2500,82 @@ bool shorten_buf_fname(buf_T *buf, char *dirname, int force)
   return changed;
 }
 
-/// Shortens filenames for all(!) buffers. Schedules a statusline redraw if any name changed.
+/// Rebases a relative filename, kept "as-typed" (e.g. a symlink path, |cpo-~|), from `old_dir` onto
+/// `dirname`: "f" in "/a" => "a/f" in "/".
+///
+/// @return  True if `b_fname` changed.
+static bool rebase_buf_fname(buf_T *buf, const char *old_dir, char *dirname)
+{
+  if (buf->b_sfname == NULL || buf->b_fname != buf->b_sfname || bt_nofilename(buf)
+      || path_with_url(buf->b_sfname) || path_is_absolute(buf->b_sfname)) {
+    return false;
+  }
+  char *full = concat_fnames_realloc(xstrdup(old_dir), buf->b_sfname, true);
+  simplify_filename(full);
+  char *p = path_shorten_fname(full, dirname);
+  char *new_fname = xstrdup(p != NULL && *p != NUL ? p : full);
+  xfree(full);
+  if (strcmp(new_fname, buf->b_sfname) == 0) {
+    xfree(new_fname);  // Keep the allocation (see shorten_buf_fname()).
+    return false;
+  }
+  xfree(buf->b_sfname);
+  buf->b_sfname = new_fname;
+  buf->b_fname = new_fname;
+  return true;
+}
+
+/// Shortens filenames for all(!) buffers: formats absolute filenames as relative to CWD, rebases
+/// "as-typed" names from the previous CWD (unless `force`).
+///
+/// Call refresh_cwd() first, unless Nvim just changed CWD, else `globaldir` misses a "raw" chdir.
+/// Schedules a statusline redraw if any name changed.
+///
+/// @param force  Also recompute names kept as typed from their full name (see shorten_buf_fname()).
 void shorten_fnames(int force)
 {
   char dirname[MAXPATHL];
   bool changed = false;
 
-  os_dirname(dirname, MAXPATHL);
+  bool known = os_dirname(dirname, MAXPATHL) == OK;  // Else names become absolute.
+  bool dir_changed = !known || strcmp(dirname, fnames_dir) != 0;
+  // Names kept "as-typed" are relative to the previous CWD.
+  bool rebase = !force && dir_changed && *fnames_dir != NUL;
   FOR_ALL_BUFFERS(buf) {
+    if (rebase) {
+      changed |= rebase_buf_fname(buf, fnames_dir, dirname);
+    }
     changed |= shorten_buf_fname(buf, dirname, force);
 
     // Always make the swap file name a full path, a "nofile" buffer may
     // also have a swap file.
     mf_fullname(buf->b_ml.ml_mfp);
   }
+  if (dir_changed) {
+    xstrlcpy(fnames_dir, known ? dirname : "", MAXPATHL);
+    fnames_gen++;
+  }
   if (changed) {
     status_redraw_all();
     redraw_tabline = true;
   }
+}
+
+/// Whether buffer names are relative to `cwd`: false after a raw chdir (see refresh_cwd()).
+bool fnames_relative_to(const char *cwd)
+{
+  return strcmp(cwd, fnames_dir) == 0;
+}
+
+/// Changes whenever Nvim changes CWD (see shorten_fnames()).
+///
+/// @param[out] dir  If not NULL, gets `fnames_dir`: CWD known to Nvim, without a slow getcwd().
+unsigned fnames_dir_gen(const char **dir)
+{
+  if (dir != NULL) {
+    *dir = fnames_dir;
+  }
+  return fnames_gen;
 }
 
 /// Get new filename ended by given extension.
@@ -3053,6 +3128,7 @@ int buf_check_timestamp(buf_T *buf)
       && buf->b_mtime != 0
       && (!(file_info_ok = os_fileinfo(buf->b_ffname, &file_info))
           || time_differs(&file_info, buf->b_mtime, buf->b_mtime_ns)
+          || os_fileinfo_size(&file_info) != buf->b_orig_size
           || (int)file_info.stat.st_mode != buf->b_orig_mode)) {
     const int64_t prev_b_mtime = buf->b_mtime;
 
@@ -3757,12 +3833,16 @@ bool match_file_pat(char *pattern, regprog_T **prog, char *fname, char *sfname, 
 ///
 /// @param list list of patterns to match
 /// @param sfname short file name
-/// @param ffname full file name
+/// @param ffname full file name, or NULL to expand from "sfname"
 ///
 /// @return true if there was a match
 bool match_file_list(char *list, char *sfname, char *ffname)
-  FUNC_ATTR_WARN_UNUSED_RESULT FUNC_ATTR_NONNULL_ARG(1, 3)
+  FUNC_ATTR_WARN_UNUSED_RESULT FUNC_ATTR_NONNULL_ARG(1)
 {
+  assert(ffname != NULL || sfname != NULL);
+
+  bool match = false;
+  char *ffname_alloc = NULL;
   char *tail = path_tail(sfname);
 
   // try all patterns in 'wildignore'
@@ -3775,13 +3855,19 @@ bool match_file_list(char *list, char *sfname, char *ffname)
     if (regpat == NULL) {
       break;
     }
-    bool match = match_file_pat(regpat, NULL, ffname, sfname, tail, (int)allow_dirs);
+    if (allow_dirs && ffname == NULL) {
+      ffname_alloc = FullName_save(sfname, false);
+      assert(ffname_alloc != NULL);
+      ffname = ffname_alloc;
+    }
+    match = match_file_pat(regpat, NULL, ffname, sfname, tail, (int)allow_dirs);
     xfree(regpat);
     if (match) {
-      return true;
+      break;
     }
   }
-  return false;
+  xfree(ffname_alloc);
+  return match;
 }
 
 /// Convert the given pattern "pat" which has shell style wildcards in it, into
